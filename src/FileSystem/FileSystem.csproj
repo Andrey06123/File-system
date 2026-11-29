@@ -8,7 +8,7 @@
     <ImplicitUsings>disable</ImplicitUsings>
     <Nullable>disable</Nullable>
     <RootNamespace>FileSystem</RootNamespace>
-    <AssemblyName>fs</AssemblyName>
+    <AssemblyName>FileSystem</AssemblyName>
   </PropertyGroup>
 
 </Project>

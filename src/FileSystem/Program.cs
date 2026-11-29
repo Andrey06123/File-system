@@ -41,6 +41,14 @@ namespace FileSystem
                     return 0;
                 }
 
+                if (args.Length == 1 && !File.Exists(containerPath))
+                {
+                    // Starting the shell on a new container: create it with the default block size.
+                    VirtualFileSystem.Format(containerPath, DefaultBlockSize).Dispose();
+                    Console.WriteLine("Container '" + containerPath + "' did not exist and was created (block size "
+                        + DefaultBlockSize + " B).");
+                }
+
                 using (VirtualFileSystem fs = VirtualFileSystem.Open(containerPath))
                 {
                     if (fs.WasRecovered)

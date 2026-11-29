@@ -12,14 +12,14 @@ processed one block at a time.
 dotnet build
 ```
 
-The executable is `src/FileSystem/bin/Debug/net9.0/fs.exe` (.NET 9).
+The executable is `src/FileSystem/bin/Debug/net9.0/FileSystem.exe` (.NET 9).
 
 ## Usage
 
 ```text
-fs <container> format [blockSize]     create a new container (default block size 4096 B)
-fs <container> <command> [args...]    run one command
-fs <container>                        interactive shell
+FileSystem <container> format [blockSize]     create a new container (default block size 4096 B)
+FileSystem <container> <command> [args...]    run one command
+FileSystem <container>                        interactive shell (creates the container if missing)
 ```
 
 | Command | Description |
@@ -37,19 +37,19 @@ fs <container>                        interactive shell
 Names may also be paths, e.g. `FolderAAA\bbb.txt`, `..\x.txt` or `\FolderAAA`.
 Arguments with spaces can be quoted: `cpin "C:\My files\a.txt" a.txt`.
 The current directory lives only in memory, so `cd` is useful in the
-interactive shell (`fs c.fs`), where the prompt shows the current path.
+interactive shell (`FileSystem c.fs`), where the prompt shows the current path.
 
 Example:
 
 ```text
-fs c.fs format 4096
-fs c.fs cpin C:\aaa.txt bbb.txt
-fs c.fs md FolderAAA
-fs c.fs cpin C:\ccc.txt FolderAAA\ccc.txt
-fs c.fs ls
-fs c.fs cpout bbb.txt C:\ttt.txt
-fs c.fs rm bbb.txt
-fs c.fs rd FolderAAA
+FileSystem c.fs format 4096
+FileSystem c.fs cpin C:\aaa.txt bbb.txt
+FileSystem c.fs md FolderAAA
+FileSystem c.fs cpin C:\ccc.txt FolderAAA\ccc.txt
+FileSystem c.fs ls
+FileSystem c.fs cpout bbb.txt C:\ttt.txt
+FileSystem c.fs rm bbb.txt
+FileSystem c.fs rd FolderAAA
 ```
 
 ## Container layout
@@ -123,8 +123,8 @@ group = [ descriptor block ][ K blocks ]      K = blockSize / 32
   after N blocks of a `cpin`:
 
   ```bash
-  FS_SIMULATE_CRASH_AFTER_BLOCKS=100 fs c.fs cpin big.bin big.bin
-  fs c.fs ls      # recovers; big.bin is not there, the rest is intact
+  FS_SIMULATE_CRASH_AFTER_BLOCKS=100 FileSystem c.fs cpin big.bin big.bin
+  FileSystem c.fs ls      # recovers; big.bin is not there, the rest is intact
   ```
 
 ## Implementation rules
