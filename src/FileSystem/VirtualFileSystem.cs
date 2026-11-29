@@ -31,6 +31,12 @@ namespace FileSystem
 
         public int BlockSize => container.BlockSize;
 
+        public int TotalBlocks => container.TotalBlocks;
+
+        public int FreeBlocks => container.FreeBlocks;
+
+        public long ContainerSize => container.FileLength;
+
         private int CurrentDirectory => pathBlocks.Peek();
 
         /// <summary>The current directory as a path, e.g. "\FolderAAA\sub".</summary>

@@ -23,12 +23,14 @@ namespace FileSystem.Storage
         private readonly Container container;
         private readonly int blockSize;
         private readonly int indexCapacity;
+        private readonly byte[] scratch;
 
         public FileStore(Container container)
         {
             this.container = container;
             blockSize = container.BlockSize;
             indexCapacity = (blockSize - IEntries) / 4;
+            scratch = new byte[blockSize];
         }
 
         /// <summary>Copies the whole source stream into the container. Returns the first index block.</summary>
@@ -136,10 +138,23 @@ namespace FileSystem.Storage
             }
         }
 
+        /// <summary>
+        /// Stores one block of content. If an identical block already exists anywhere in the
+        /// container (in any file), it is shared instead of being written again.
+        /// </summary>
         private int StoreDataBlock(byte[] data)
         {
+            ulong hash = Hashing.Fnv1a64(data, 0, blockSize);
+            int existing = container.FindDuplicate(hash, data, scratch);
+            if (existing != Container.Null)
+            {
+                container.AddReference(existing);
+                return existing;
+            }
+
             int block = container.Allocate(BlockKind.Data);
             container.WriteBlock(block, data);
+            container.RegisterData(block, hash);
             return block;
         }
 

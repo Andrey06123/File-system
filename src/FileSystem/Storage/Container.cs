@@ -18,13 +18,19 @@ namespace FileSystem.Storage
         public int RefCount;
         public BlockKind Kind;
         public int NextFree;
+        public ulong Hash;      // content hash of a data block (deduplication)
+        public int NextHash;    // next block in the same hash bucket
     }
 
     /// <summary>
     /// Low level access to the container file.
     ///
     /// Layout:
-    ///   [ header (512 bytes) ][ group 0 ][ group 1 ] ...
+    ///   [ header (512 bytes) ][ hash buckets ][ group 0 ][ group 1 ] ...
+    ///
+    /// The hash buckets are an on-disk hash table of the data blocks: bucket i holds
+    /// the first block whose content hash maps to i, and the chain continues through
+    /// the NextHash field of the descriptors. It is used for deduplication.
     ///
     /// Each group is one descriptor block followed by K data blocks, where
     /// K = blockSize / DescriptorSize. Descriptor i of the group describes data block i.
@@ -39,8 +45,9 @@ namespace FileSystem.Storage
         public const int DescriptorSize = 32;
 
         private const uint Magic = 0x31435346; // "FSC1"
-        private const int Version = 1;
+        private const int Version = 2;
         private const int HeaderSize = 512;
+        private const int BucketCount = 4096;
 
         // Header field offsets.
         private const int HMagic = 0;
@@ -57,10 +64,13 @@ namespace FileSystem.Storage
         private const int DRefCount = 0;
         private const int DKind = 4;
         private const int DNextFree = 8;
+        private const int DHash = 16;
+        private const int DNextHash = 24;
 
         private readonly FileStream stream;
         private readonly byte[] header = new byte[HeaderSize];
         private readonly byte[] descriptor = new byte[DescriptorSize];
+        private readonly byte[] bucket = new byte[4];
 
         private int blocksPerGroup;
         private int groupCount;
@@ -100,8 +110,18 @@ namespace FileSystem.Storage
             container.freeHead = Null;
             container.freeCount = 0;
             container.rootDirectory = Null;
-            container.dataStart = HeaderSize;
-            stream.SetLength(HeaderSize);
+            container.dataStart = HeaderSize + BucketCount * 4;
+            stream.SetLength(container.dataStart);
+
+            // All hash buckets start empty (-1).
+            byte[] buckets = new byte[BucketCount * 4];
+            for (int i = 0; i < buckets.Length; i++)
+            {
+                buckets[i] = 0xFF;
+            }
+            stream.Position = HeaderSize;
+            stream.Write(buckets, 0, buckets.Length);
+
             container.WriteHeader();
             return container;
         }
@@ -150,6 +170,8 @@ namespace FileSystem.Storage
             d.RefCount = Bytes.ReadInt32(descriptor, DRefCount);
             d.Kind = (BlockKind)descriptor[DKind];
             d.NextFree = Bytes.ReadInt32(descriptor, DNextFree);
+            d.Hash = Bytes.ReadUInt64(descriptor, DHash);
+            d.NextHash = Bytes.ReadInt32(descriptor, DNextHash);
             return d;
         }
 
@@ -159,6 +181,8 @@ namespace FileSystem.Storage
             Bytes.WriteInt32(descriptor, DRefCount, d.RefCount);
             descriptor[DKind] = (byte)d.Kind;
             Bytes.WriteInt32(descriptor, DNextFree, d.NextFree);
+            Bytes.WriteUInt64(descriptor, DHash, d.Hash);
+            Bytes.WriteInt32(descriptor, DNextHash, d.NextHash);
             stream.Position = DescriptorOffset(block);
             stream.Write(descriptor, 0, DescriptorSize);
         }
@@ -183,9 +207,94 @@ namespace FileSystem.Storage
             d.RefCount = 1;
             d.Kind = kind;
             d.NextFree = Null;
+            d.Hash = 0;
+            d.NextHash = Null;
             WriteDescriptor(block, d);
             WriteHeader();
             return block;
+        }
+
+        /// <summary>Adds one more reference to an existing (shared) block.</summary>
+        public void AddReference(int block)
+        {
+            BlockDescriptor d = ReadDescriptor(block);
+            d.RefCount++;
+            WriteDescriptor(block, d);
+        }
+
+        // ---------------------------------------------------------------- deduplication index
+
+        /// <summary>
+        /// Looks for a data block whose content equals <paramref name="data"/>.
+        /// Candidates are found by hash and then compared byte by byte, so hash
+        /// collisions can never merge different blocks.
+        /// </summary>
+        public int FindDuplicate(ulong hash, byte[] data, byte[] scratch)
+        {
+            int block = ReadBucket(BucketOf(hash));
+            while (block != Null)
+            {
+                BlockDescriptor d = ReadDescriptor(block);
+                if (d.Kind == BlockKind.Data && d.Hash == hash)
+                {
+                    ReadBlock(block, scratch);
+                    if (Bytes.AreEqual(scratch, 0, data, 0, BlockSize))
+                    {
+                        return block;
+                    }
+                }
+                block = d.NextHash;
+            }
+            return Null;
+        }
+
+        /// <summary>Registers a freshly written data block in the hash index.</summary>
+        public void RegisterData(int block, ulong hash)
+        {
+            int index = BucketOf(hash);
+            BlockDescriptor d = ReadDescriptor(block);
+            d.Hash = hash;
+            d.NextHash = ReadBucket(index);
+            WriteDescriptor(block, d);
+            WriteBucket(index, block);
+        }
+
+        private void UnregisterData(int block, ulong hash, int nextHash)
+        {
+            int index = BucketOf(hash);
+            int current = ReadBucket(index);
+            if (current == block)
+            {
+                WriteBucket(index, nextHash);
+                return;
+            }
+            while (current != Null)
+            {
+                BlockDescriptor d = ReadDescriptor(current);
+                if (d.NextHash == block)
+                {
+                    d.NextHash = nextHash;
+                    WriteDescriptor(current, d);
+                    return;
+                }
+                current = d.NextHash;
+            }
+        }
+
+        private static int BucketOf(ulong hash) => (int)(hash % BucketCount);
+
+        private int ReadBucket(int index)
+        {
+            stream.Position = HeaderSize + (long)index * 4;
+            stream.ReadExactly(bucket, 0, 4);
+            return Bytes.ReadInt32(bucket, 0);
+        }
+
+        private void WriteBucket(int index, int block)
+        {
+            Bytes.WriteInt32(bucket, 0, block);
+            stream.Position = HeaderSize + (long)index * 4;
+            stream.Write(bucket, 0, 4);
         }
 
         /// <summary>Drops one reference to a block; frees it when nobody uses it anymore.</summary>
@@ -204,9 +313,16 @@ namespace FileSystem.Storage
                 return;
             }
 
+            if (d.Kind == BlockKind.Data)
+            {
+                UnregisterData(block, d.Hash, d.NextHash);
+            }
+
             d.RefCount = 0;
             d.Kind = BlockKind.Free;
             d.NextFree = freeHead;
+            d.Hash = 0;
+            d.NextHash = Null;
             WriteDescriptor(block, d);
             freeHead = block;
             freeCount++;
@@ -242,6 +358,7 @@ namespace FileSystem.Storage
                 descriptors[offset + DKind] = (byte)BlockKind.Free;
                 int next = i + 1 < blocksPerGroup ? firstBlock + i + 1 : freeHead;
                 Bytes.WriteInt32(descriptors, offset + DNextFree, next);
+                Bytes.WriteInt32(descriptors, offset + DNextHash, Null);
             }
 
             stream.SetLength(groupStart + (long)(blocksPerGroup + 1) * BlockSize);
@@ -323,7 +440,7 @@ namespace FileSystem.Storage
             dataStart = Bytes.ReadInt64(header, HDataStart);
 
             if (BlockSize < MinBlockSize || BlockSize > MaxBlockSize || blocksPerGroup != BlockSize / DescriptorSize
-                || groupCount < 0 || dataStart < HeaderSize)
+                || groupCount < 0 || dataStart != HeaderSize + BucketCount * 4)
             {
                 throw new FsException("The container header is corrupted.");
             }

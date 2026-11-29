@@ -29,6 +29,7 @@ fs <container>                        interactive shell
 | `md <name>` | create a directory in the current directory |
 | `cd <name>` / `cd ..` / `cd \` | change the current directory |
 | `rd <name>` | delete a directory with everything inside it |
+| `info` | show block size and block usage |
 
 Names may also be paths, e.g. `FolderAAA\bbb.txt`, `..\x.txt` or `\FolderAAA`.
 The current directory lives only in memory, so `cd` is useful in the
@@ -47,7 +48,7 @@ fs c.fs rm bbb.txt
 ## Container layout
 
 ```
-[ header 512 B ][ group 0 ][ group 1 ] ...
+[ header 512 B ][ hash buckets 16 KB ][ group 0 ][ group 1 ] ...
 group = [ descriptor block ][ K data blocks ]      K = blockSize / 32
 ```
 
@@ -64,6 +65,15 @@ group = [ descriptor block ][ K data blocks ]      K = blockSize / 32
   The first block stores the parent directory, which `cd ..` uses. A
   subdirectory is an entry that points to the first block of another
   directory, so the hierarchy is a tree of such chains.
+* **Deduplication.** The block size N is chosen at `format` and never changes.
+  Every data block is hashed with a hand-written 64-bit FNV-1a. An on-disk hash
+  table (4096 buckets after the header, with chains through the `NextHash`
+  field of the descriptors) finds blocks with the same hash. Candidates are
+  compared byte by byte, so a collision can never merge different content.
+  A block that is already stored gets its reference count raised instead of
+  being written again. `rm` lowers the count, and the block is freed (and
+  removed from the hash table) only when the count reaches zero. Use `info` to
+  see the block usage.
 * **Removing directories.** `rd` first unlinks the entry from the parent, then
   frees the subtree with an explicit stack (no recursion).
 

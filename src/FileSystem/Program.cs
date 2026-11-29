@@ -161,6 +161,15 @@ namespace FileSystem
                         fs.RemoveDirectory(tokens[1]);
                         return true;
 
+                    case "info":
+                        RequireArgs(tokens, 0, "info");
+                        Console.WriteLine("  Block size:     " + fs.BlockSize + " B");
+                        Console.WriteLine("  Total blocks:   " + fs.TotalBlocks);
+                        Console.WriteLine("  Used blocks:    " + (fs.TotalBlocks - fs.FreeBlocks));
+                        Console.WriteLine("  Free blocks:    " + fs.FreeBlocks);
+                        Console.WriteLine("  Container size: " + fs.ContainerSize + " B");
+                        return true;
+
                     case "help":
                         PrintHelp();
                         return true;
@@ -230,6 +239,7 @@ namespace FileSystem
             Console.WriteLine("  cd <name> | .. | \\            change the current directory");
             Console.WriteLine("  rd <name>                     delete a directory and everything in it");
             Console.WriteLine("Names may also be paths, e.g. FolderAAA\\bbb.txt or \\FolderAAA.");
+            Console.WriteLine("  info                          show block usage of the container");
             Console.WriteLine("  help                          show this help");
             Console.WriteLine("  exit                          leave the shell");
         }
