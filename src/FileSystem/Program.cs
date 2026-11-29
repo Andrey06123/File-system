@@ -43,6 +43,17 @@ namespace FileSystem
 
                 using (VirtualFileSystem fs = VirtualFileSystem.Open(containerPath))
                 {
+                    if (fs.WasRecovered)
+                    {
+                        Console.WriteLine("The previous session was interrupted; the container was recovered"
+                            + " and unfinished changes were discarded.");
+                        if (fs.DamagedBlocksFound > 0)
+                        {
+                            Console.WriteLine("Warning: " + fs.DamagedBlocksFound
+                                + " damaged metadata block(s) found. Run 'check' for details.");
+                        }
+                    }
+
                     if (args.Length == 1)
                     {
                         RunShell(fs);
@@ -170,6 +181,12 @@ namespace FileSystem
                         Console.WriteLine("  Container size: " + fs.ContainerSize + " B");
                         return true;
 
+                    case "check":
+                        RequireArgs(tokens, 0, "check");
+                        int damaged = fs.Check((path, problem) => Console.WriteLine("  DAMAGED " + path + ": " + problem));
+                        Console.WriteLine(damaged == 0 ? "  All checksums are valid." : "  " + damaged + " damaged item(s).");
+                        return damaged == 0;
+
                     case "help":
                         PrintHelp();
                         return true;
@@ -240,6 +257,7 @@ namespace FileSystem
             Console.WriteLine("  rd <name>                     delete a directory and everything in it");
             Console.WriteLine("Names may also be paths, e.g. FolderAAA\\bbb.txt or \\FolderAAA.");
             Console.WriteLine("  info                          show block usage of the container");
+            Console.WriteLine("  check                         verify the checksums of all files in the current directory tree");
             Console.WriteLine("  help                          show this help");
             Console.WriteLine("  exit                          leave the shell");
         }

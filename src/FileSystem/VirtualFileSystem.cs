@@ -76,7 +76,115 @@ namespace FileSystem
             {
                 throw new FsException("Container '" + path + "' does not exist.");
             }
-            return new VirtualFileSystem(Container.Open(path));
+            Container container = Container.Open(path);
+            bool recovered = false;
+            int damaged = 0;
+            try
+            {
+                if (container.IsDirty)
+                {
+                    // The previous session stopped in the middle of an operation.
+                    Recovery recovery = new Recovery(container);
+                    recovery.Run();
+                    recovered = true;
+                    damaged = recovery.DamagedBlocks;
+                }
+            }
+            catch
+            {
+                container.Dispose();
+                throw;
+            }
+            VirtualFileSystem fs = new VirtualFileSystem(container);
+            fs.WasRecovered = recovered;
+            fs.DamagedBlocksFound = damaged;
+            return fs;
+        }
+
+        /// <summary>True if the container was repaired after an interrupted operation when it was opened.</summary>
+        public bool WasRecovered { get; private set; }
+
+        public int DamagedBlocksFound { get; private set; }
+
+        /// <summary>
+        /// Runs a modifying operation. The container is flagged as "in progress" on disk
+        /// first; if the program stops before the flag is cleared, the next Open recovers.
+        /// If the operation fails with an error, recovery runs right away, so blocks
+        /// that were already allocated are not lost.
+        /// </summary>
+        private void Mutate(Action operation)
+        {
+            container.BeginOperation();
+            bool succeeded = false;
+            try
+            {
+                operation();
+                succeeded = true;
+            }
+            finally
+            {
+                if (succeeded)
+                {
+                    container.EndOperation();
+                }
+                else
+                {
+                    try
+                    {
+                        new Recovery(container).Run();
+                    }
+                    catch (Exception)
+                    {
+                        // The dirty flag stays set; the next Open tries again.
+                    }
+                }
+            }
+        }
+
+        /// <summary>check: verifies the checksums of every file under the current directory.</summary>
+        public int Check(Action<string, string> reportDamaged)
+        {
+            int damaged = 0;
+            DynamicArray<int> pending = new DynamicArray<int>();
+            DynamicArray<string> paths = new DynamicArray<string>();
+            pending.Push(CurrentDirectory);
+            paths.Push(pathNames.Count == 0 ? "" : CurrentPath);
+
+            while (pending.Count > 0)
+            {
+                int directory = pending.Pop();
+                string prefix = paths.Pop();
+                try
+                {
+                    DirectoryStore.DirectoryCursor cursor = directories.OpenCursor(directory);
+                    while (cursor.MoveNext())
+                    {
+                        DirEntry entry = cursor.Current;
+                        string path = prefix + "\\" + entry.Name;
+                        if (entry.Type == EntryType.Directory)
+                        {
+                            pending.Push(entry.Start);
+                            paths.Push(path);
+                            continue;
+                        }
+                        try
+                        {
+                            files.Verify(entry.Start);
+                        }
+                        catch (FsException e)
+                        {
+                            damaged++;
+                            reportDamaged(path, e.Message);
+                        }
+                    }
+                }
+                catch (FsException e)
+                {
+                    damaged++;
+                    reportDamaged(prefix + "\\", e.Message);
+                }
+            }
+            return damaged;
         }
 
         // ================================================================ files
@@ -97,10 +205,14 @@ namespace FileSystem
 
             using (FileStream source = new FileStream(externalPath, FileMode.Open, FileAccess.Read, FileShare.Read))
             {
-                int first = files.Write(source, out long size);
-                directories.Add(directory, EntryType.File, name, size, first);
+                Mutate(() =>
+                {
+                    // Content first, directory entry last: until the entry exists,
+                    // the new file is invisible and an interruption cannot harm anything.
+                    int first = files.Write(source, out long size);
+                    directories.Add(directory, EntryType.File, name, size, first);
+                });
             }
-            container.Flush();
         }
 
         /// <summary>cpout: copies a file from the container to the external file system.</summary>
@@ -129,10 +241,12 @@ namespace FileSystem
         public void RemoveFile(string path)
         {
             DirEntry entry = FindEntry(path, EntryType.File);
-            // Unlink first, then free the blocks.
-            directories.Remove(entry);
-            files.Delete(entry.Start);
-            container.Flush();
+            Mutate(() =>
+            {
+                // Unlink first, then free the blocks.
+                directories.Remove(entry);
+                files.Delete(entry.Start);
+            });
         }
 
         /// <summary>ls: visits the entries of a directory (current by default) one by one.</summary>
@@ -157,9 +271,11 @@ namespace FileSystem
             {
                 throw new FsException("'" + name + "' already exists.");
             }
-            int block = directories.Create(parent);
-            directories.Add(parent, EntryType.Directory, name, 0, block);
-            container.Flush();
+            Mutate(() =>
+            {
+                int block = directories.Create(parent);
+                directories.Add(parent, EntryType.Directory, name, 0, block);
+            });
         }
 
         /// <summary>cd: changes the current directory ("..", "\", "name" or a path like "a\b").</summary>
@@ -184,31 +300,33 @@ namespace FileSystem
                 }
             }
 
-            // Unlink from the parent first: from this moment the subtree is unreachable.
-            directories.Remove(entry);
-
-            // Then free the subtree with an explicit stack (no recursion, one block in memory per level).
-            DynamicArray<int> pending = new DynamicArray<int>();
-            pending.Push(entry.Start);
-            while (pending.Count > 0)
+            Mutate(() =>
             {
-                int directory = pending.Pop();
-                DirectoryStore.DirectoryCursor cursor = directories.OpenCursor(directory);
-                while (cursor.MoveNext())
+                // Unlink from the parent first: from this moment the subtree is unreachable.
+                directories.Remove(entry);
+
+                // Then free the subtree with an explicit stack (no recursion, one block in memory per level).
+                DynamicArray<int> pending = new DynamicArray<int>();
+                pending.Push(entry.Start);
+                while (pending.Count > 0)
                 {
-                    DirEntry child = cursor.Current;
-                    if (child.Type == EntryType.File)
+                    int directory = pending.Pop();
+                    DirectoryStore.DirectoryCursor cursor = directories.OpenCursor(directory);
+                    while (cursor.MoveNext())
                     {
-                        files.Delete(child.Start);
+                        DirEntry child = cursor.Current;
+                        if (child.Type == EntryType.File)
+                        {
+                            files.Delete(child.Start);
+                        }
+                        else if (child.Type == EntryType.Directory)
+                        {
+                            pending.Push(child.Start);
+                        }
                     }
-                    else if (child.Type == EntryType.Directory)
-                    {
-                        pending.Push(child.Start);
-                    }
+                    directories.FreeBlocks(directory);
                 }
-                directories.FreeBlocks(directory);
-            }
-            container.Flush();
+            });
         }
 
         public void Dispose()

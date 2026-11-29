@@ -26,7 +26,8 @@ namespace FileSystem.Storage
     /// Directory block layout:
     ///   [0]   int next directory block (or -1)
     ///   [4]   int parent directory (first block only, -1 for the root)
-    ///   [8]   reserved
+    ///   [8]   uint CRC-32 of the block
+    ///   [12]  reserved
     ///   [16]  entries, 128 bytes each:
     ///           [0]   byte type (0 = free slot, 1 = file, 2 = directory)
     ///           [1]   byte name length in bytes
@@ -40,16 +41,16 @@ namespace FileSystem.Storage
     {
         public const int MaxNameBytes = 110;
 
-        private const int BNext = 0;
+        internal const int BNext = 0;
         private const int BParent = 4;
-        private const int BEntries = 16;
-        private const int EntrySize = 128;
+        internal const int BEntries = 16;
+        internal const int EntrySize = 128;
 
-        private const int EType = 0;
+        internal const int EType = 0;
         private const int ENameLength = 1;
         private const int EName = 2;
         private const int ESize = 112;
-        private const int EStart = 120;
+        internal const int EStart = 120;
 
         private readonly Container container;
         private readonly int blockSize;
@@ -67,7 +68,7 @@ namespace FileSystem.Storage
         {
             int block = container.Allocate(BlockKind.Directory);
             byte[] buffer = NewDirectoryBlock(parent);
-            container.WriteBlock(block, buffer);
+            container.WriteMetaBlock(block, buffer, false);
             return block;
         }
 
@@ -78,7 +79,7 @@ namespace FileSystem.Storage
             int block = directory;
             while (block != Container.Null)
             {
-                container.ReadBlock(block, buffer);
+                container.ReadMetaBlock(block, buffer);
                 for (int slot = 0; slot < entriesPerBlock; slot++)
                 {
                     int offset = BEntries + slot * EntrySize;
@@ -105,13 +106,13 @@ namespace FileSystem.Storage
             int last = directory;
             while (block != Container.Null)
             {
-                container.ReadBlock(block, buffer);
+                container.ReadMetaBlock(block, buffer);
                 for (int slot = 0; slot < entriesPerBlock; slot++)
                 {
                     if (buffer[BEntries + slot * EntrySize + EType] == (byte)EntryType.Empty)
                     {
                         EncodeEntry(buffer, slot, type, nameBytes, size, start);
-                        container.WriteBlock(block, buffer);
+                        container.WriteMetaBlock(block, buffer, true);
                         return;
                     }
                 }
@@ -123,26 +124,26 @@ namespace FileSystem.Storage
             int newBlock = container.Allocate(BlockKind.Directory);
             byte[] fresh = NewDirectoryBlock(Container.Null);
             EncodeEntry(fresh, 0, type, nameBytes, size, start);
-            container.WriteBlock(newBlock, fresh);
+            container.WriteMetaBlock(newBlock, fresh, false);
 
-            container.ReadBlock(last, buffer);
+            container.ReadMetaBlock(last, buffer);
             Bytes.WriteInt32(buffer, BNext, newBlock);
-            container.WriteBlock(last, buffer);
+            container.WriteMetaBlock(last, buffer, true);
         }
 
         public void Remove(DirEntry entry)
         {
             byte[] buffer = new byte[blockSize];
-            container.ReadBlock(entry.Block, buffer);
+            container.ReadMetaBlock(entry.Block, buffer);
             Bytes.Clear(buffer, BEntries + entry.Slot * EntrySize, EntrySize);
-            container.WriteBlock(entry.Block, buffer);
+            container.WriteMetaBlock(entry.Block, buffer, true);
         }
 
         /// <summary>Returns the parent directory stored in the first block (-1 for the root).</summary>
         public int GetParent(int directory)
         {
             byte[] buffer = new byte[blockSize];
-            container.ReadBlock(directory, buffer);
+            container.ReadMetaBlock(directory, buffer);
             return Bytes.ReadInt32(buffer, BParent);
         }
 
@@ -153,7 +154,7 @@ namespace FileSystem.Storage
             int block = directory;
             while (block != Container.Null)
             {
-                container.ReadBlock(block, buffer);
+                container.ReadMetaBlock(block, buffer);
                 int next = Bytes.ReadInt32(buffer, BNext);
                 container.Release(block);
                 block = next;
@@ -233,7 +234,7 @@ namespace FileSystem.Storage
                             return false;
                         }
                         block = nextBlock;
-                        owner.container.ReadBlock(block, buffer);
+                        owner.container.ReadMetaBlock(block, buffer);
                         nextBlock = Bytes.ReadInt32(buffer, BNext);
                         loaded = true;
                         slot = 0;

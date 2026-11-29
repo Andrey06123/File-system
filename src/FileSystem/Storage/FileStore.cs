@@ -1,3 +1,5 @@
+using System;
+using System.Diagnostics;
 using System.IO;
 using FileSystem.Util;
 
@@ -7,33 +9,48 @@ namespace FileSystem.Storage
     /// Stores file contents as a chain of index blocks.
     ///
     /// Index block layout:
-    ///   [0]  int next index block (or -1)
-    ///   [4]  int number of used entries
-    ///   [8]  int data block numbers...
+    ///   [0]   int next index block (or -1)
+    ///   [4]   int number of used entries
+    ///   [8]   uint CRC-32 of the block
+    ///   [12]  int data block numbers...
     ///
     /// The file is read and written in portions of one block, so neither the
     /// content nor the index is ever loaded into memory as a whole.
     /// </summary>
     internal sealed class FileStore
     {
-        private const int INext = 0;
-        private const int ICount = 4;
-        private const int IEntries = 8;
+        internal const int INext = 0;
+        internal const int ICount = 4;
+        internal const int IEntries = 12;
+
+        /// <summary>
+        /// Testing aid: if this environment variable is set to N, the process is killed
+        /// after N data blocks of a cpin have been written (simulates a crash / power loss).
+        /// </summary>
+        private const string CrashVariable = "FS_SIMULATE_CRASH_AFTER_BLOCKS";
 
         private readonly Container container;
         private readonly int blockSize;
         private readonly int indexCapacity;
         private readonly byte[] scratch;
+        private readonly int crashAfterBlocks;
 
         public FileStore(Container container)
         {
             this.container = container;
             blockSize = container.BlockSize;
-            indexCapacity = (blockSize - IEntries) / 4;
+            indexCapacity = IndexCapacity(blockSize);
             scratch = new byte[blockSize];
+            crashAfterBlocks = Text.TryParseInt(Environment.GetEnvironmentVariable(CrashVariable), out int n) ? n : -1;
         }
 
-        /// <summary>Copies the whole source stream into the container. Returns the first index block.</summary>
+        internal static int IndexCapacity(int blockSize) => (blockSize - IEntries) / 4;
+
+        /// <summary>
+        /// Copies the whole source stream into the container. Returns the first index block.
+        /// The new blocks are not reachable from any directory until the caller links them,
+        /// so an interruption leaves only unreachable blocks that recovery frees.
+        /// </summary>
         public int Write(Stream source, out long size)
         {
             byte[] data = new byte[blockSize];
@@ -43,6 +60,7 @@ namespace FileSystem.Storage
             int current = first;
             InitIndex(index);
             size = 0;
+            int written = 0;
 
             while (true)
             {
@@ -63,7 +81,7 @@ namespace FileSystem.Storage
                 {
                     int next = container.Allocate(BlockKind.Index);
                     Bytes.WriteInt32(index, INext, next);
-                    container.WriteBlock(current, index);
+                    container.WriteMetaBlock(current, index, false);
                     current = next;
                     InitIndex(index);
                     count = 0;
@@ -72,17 +90,24 @@ namespace FileSystem.Storage
                 Bytes.WriteInt32(index, ICount, count + 1);
 
                 size += read;
+                written++;
+                if (written == crashAfterBlocks)
+                {
+                    container.Flush();
+                    Console.WriteLine("[simulated crash after " + written + " blocks]");
+                    Process.GetCurrentProcess().Kill();
+                }
                 if (read < blockSize)
                 {
                     break;
                 }
             }
 
-            container.WriteBlock(current, index);
+            container.WriteMetaBlock(current, index, false);
             return first;
         }
 
-        /// <summary>Copies a stored file to the target stream.</summary>
+        /// <summary>Copies a stored file to the target stream, verifying every block.</summary>
         public void Read(int firstIndex, long size, Stream target)
         {
             byte[] data = new byte[blockSize];
@@ -92,16 +117,12 @@ namespace FileSystem.Storage
 
             while (current != Container.Null)
             {
-                container.ReadBlock(current, index);
-                int count = Bytes.ReadInt32(index, ICount);
-                if (count < 0 || count > indexCapacity)
-                {
-                    throw new FsException("Corrupted index block " + current + ".");
-                }
+                container.ReadMetaBlock(current, index);
+                int count = ReadCount(index, current);
                 for (int i = 0; i < count; i++)
                 {
                     int dataBlock = Bytes.ReadInt32(index, IEntries + i * 4);
-                    container.ReadBlock(dataBlock, data);
+                    container.ReadDataBlock(dataBlock, data);
                     int length = remaining < blockSize ? (int)remaining : blockSize;
                     target.Write(data, 0, length);
                     remaining -= length;
@@ -115,6 +136,23 @@ namespace FileSystem.Storage
             }
         }
 
+        /// <summary>Checks every block of a stored file without copying it.</summary>
+        public void Verify(int firstIndex)
+        {
+            byte[] index = new byte[blockSize];
+            int current = firstIndex;
+            while (current != Container.Null)
+            {
+                container.ReadMetaBlock(current, index);
+                int count = ReadCount(index, current);
+                for (int i = 0; i < count; i++)
+                {
+                    container.ReadDataBlock(Bytes.ReadInt32(index, IEntries + i * 4), scratch);
+                }
+                current = Bytes.ReadInt32(index, INext);
+            }
+        }
+
         /// <summary>Releases all blocks of a stored file.</summary>
         public void Delete(int firstIndex)
         {
@@ -122,13 +160,9 @@ namespace FileSystem.Storage
             int current = firstIndex;
             while (current != Container.Null)
             {
-                container.ReadBlock(current, index);
-                int count = Bytes.ReadInt32(index, ICount);
+                container.ReadMetaBlock(current, index);
+                int count = ReadCount(index, current);
                 int next = Bytes.ReadInt32(index, INext);
-                if (count < 0 || count > indexCapacity)
-                {
-                    count = 0;
-                }
                 for (int i = 0; i < count; i++)
                 {
                     container.Release(Bytes.ReadInt32(index, IEntries + i * 4));
@@ -153,9 +187,19 @@ namespace FileSystem.Storage
             }
 
             int block = container.Allocate(BlockKind.Data);
-            container.WriteBlock(block, data);
-            container.RegisterData(block, hash);
+            container.WriteDataBlock(block, data);
+            container.RegisterData(block, hash, Hashing.Crc32(data, 0, blockSize));
             return block;
+        }
+
+        private int ReadCount(byte[] index, int block)
+        {
+            int count = Bytes.ReadInt32(index, ICount);
+            if (count < 0 || count > indexCapacity)
+            {
+                throw new FsException("Corrupted index block " + block + ".");
+            }
+            return count;
         }
 
         private static void InitIndex(byte[] index)
