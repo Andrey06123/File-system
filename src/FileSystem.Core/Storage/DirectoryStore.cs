@@ -2,7 +2,7 @@ using FileSystem.Util;
 
 namespace FileSystem.Storage
 {
-    internal enum EntryType : byte
+    public enum EntryType : byte
     {
         Empty = 0,
         File = 1,
@@ -10,7 +10,7 @@ namespace FileSystem.Storage
     }
 
     /// <summary>One record of a directory, plus where it lives on disk.</summary>
-    internal struct DirEntry
+    public struct DirEntry
     {
         public EntryType Type;
         public string Name;

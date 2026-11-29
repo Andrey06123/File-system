@@ -1,0 +1,19 @@
+﻿<Project Sdk="Microsoft.NET.Sdk">
+
+  <!-- The file system library (API). Used by the console and the GUI front ends. -->
+  <PropertyGroup>
+    <TargetFramework>net9.0</TargetFramework>
+    <!-- Implicit usings are disabled on purpose: the assignment forbids LINQ and
+         built-in collections, so every namespace in use is imported explicitly. -->
+    <ImplicitUsings>disable</ImplicitUsings>
+    <Nullable>disable</Nullable>
+    <RootNamespace>FileSystem</RootNamespace>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <!-- The front ends reuse the hand-written helpers (text, dynamic array). -->
+    <InternalsVisibleTo Include="FileSystem" />
+    <InternalsVisibleTo Include="FileSystemGui" />
+  </ItemGroup>
+
+</Project>

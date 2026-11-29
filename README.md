@@ -1,7 +1,7 @@
 # File system on a single file
 
-A C# console application that simulates a file system stored inside one binary
-file (the *container*). All changes go straight to the container on disk; the
+A C# application (console + Windows Forms GUI) that simulates a file system
+stored inside one binary file (the *container*). All changes go straight to the container on disk; the
 directory tree is never built in memory and written out in one go, and neither
 the metadata nor whole files are ever loaded into memory. Everything is
 processed one block at a time.
@@ -12,9 +12,35 @@ processed one block at a time.
 dotnet build
 ```
 
-The executable is `src/FileSystem/bin/Debug/net9.0/FileSystem.exe` (.NET 9).
+The solution has three projects (.NET 9):
 
-## Usage
+| Project | Output | Role |
+| --- | --- | --- |
+| `src/FileSystem.Core` | library | the file system and its API (`VirtualFileSystem`) |
+| `src/FileSystem` | `FileSystem.exe` | console front end |
+| `src/FileSystem.Gui` | `FileSystemGui.exe` | graphical front end (Windows Forms) |
+
+## Graphical interface
+
+```text
+src/FileSystem.Gui/bin/Debug/net9.0-windows/FileSystemGui.exe [container]
+```
+
+An Explorer-like window that works only through the `FileSystem.Core` API:
+
+* **TreeView** with the folder hierarchy (loaded lazily, one folder at a time),
+  **ListView** with the contents of the current folder (name, type, size).
+* **Menu** (File / Edit / Go / Tools / Help), **toolbar**, context menus and a
+  path box for typing a path such as `\Documents\Reports`.
+* **StatusStrip** with the item count, the current operation and block usage.
+* Commands map to the API: Copy In (`cpin`), Copy Out (`cpout`), New Folder
+  (`md`), Delete (`rm` / `rd`), navigation (`cd`, `ls`), Check Integrity, Info.
+* Drag files or whole folders from Windows Explorer into the list to copy them
+  in; select folders and choose Copy Out to export them recursively.
+* Long operations run in the background with a progress indicator; a recovery
+  message is shown if the container was interrupted last time.
+
+## Console usage
 
 ```text
 FileSystem <container> format [blockSize]     create a new container (default block size 4096 B)
@@ -139,10 +165,11 @@ disabled in the project).
 
 | File | Purpose |
 | --- | --- |
-| `Program.cs` | command-line parsing, interactive shell |
-| `VirtualFileSystem.cs` | API: cpin, cpout, ls, rm, md, cd, rd, check |
-| `Storage/Container.cs` | header, blocks, descriptors, free list, hash index, journal |
-| `Storage/FileStore.cs` | file content as index blocks + data blocks, deduplication |
-| `Storage/DirectoryStore.cs` | directory blocks and entries |
-| `Storage/Recovery.cs` | consistency recovery after an interrupted operation |
-| `Util/*` | own dynamic array, text, byte and hashing helpers |
+| `FileSystem/Program.cs` | console: command-line parsing, interactive shell |
+| `FileSystem.Gui/MainForm.cs` | GUI: main window (TreeView, ListView, menus, StatusStrip) |
+| `FileSystem.Core/VirtualFileSystem.cs` | API: cpin, cpout, ls, rm, md, cd, rd, check |
+| `FileSystem.Core/Storage/Container.cs` | header, blocks, descriptors, free list, hash index, journal |
+| `FileSystem.Core/Storage/FileStore.cs` | file content as index blocks + data blocks, deduplication |
+| `FileSystem.Core/Storage/DirectoryStore.cs` | directory blocks and entries |
+| `FileSystem.Core/Storage/Recovery.cs` | consistency recovery after an interrupted operation |
+| `FileSystem.Core/Util/*` | own dynamic array, text, byte and hashing helpers |

@@ -10,7 +10,7 @@ namespace FileSystem
     /// Every operation is applied directly to the container on disk.
     /// Only the current directory (the path from the root) is kept in memory.
     /// </summary>
-    internal sealed class VirtualFileSystem : IDisposable
+    public sealed class VirtualFileSystem : IDisposable
     {
         private readonly Container container;
         private readonly FileStore files;
