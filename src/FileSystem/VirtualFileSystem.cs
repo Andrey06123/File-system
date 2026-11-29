@@ -8,23 +8,48 @@ namespace FileSystem
     /// <summary>
     /// The public API of the file system (used by the console front end).
     /// Every operation is applied directly to the container on disk.
+    /// Only the current directory (the path from the root) is kept in memory.
     /// </summary>
     internal sealed class VirtualFileSystem : IDisposable
     {
         private readonly Container container;
         private readonly FileStore files;
         private readonly DirectoryStore directories;
-        private int currentDirectory;
+
+        // Current directory: block numbers and names from the root down.
+        // pathBlocks[0] is the root, pathNames[i] is the name of pathBlocks[i + 1].
+        private DynamicArray<int> pathBlocks = new DynamicArray<int>();
+        private DynamicArray<string> pathNames = new DynamicArray<string>();
 
         private VirtualFileSystem(Container container)
         {
             this.container = container;
             files = new FileStore(container);
             directories = new DirectoryStore(container);
-            currentDirectory = container.RootDirectory;
+            pathBlocks.Add(container.RootDirectory);
         }
 
         public int BlockSize => container.BlockSize;
+
+        private int CurrentDirectory => pathBlocks.Peek();
+
+        /// <summary>The current directory as a path, e.g. "\FolderAAA\sub".</summary>
+        public string CurrentPath
+        {
+            get
+            {
+                if (pathNames.Count == 0)
+                {
+                    return "\\";
+                }
+                string path = "";
+                for (int i = 0; i < pathNames.Count; i++)
+                {
+                    path = path + "\\" + pathNames[i];
+                }
+                return path;
+            }
+        }
 
         public static VirtualFileSystem Format(string path, int blockSize)
         {
@@ -48,15 +73,18 @@ namespace FileSystem
             return new VirtualFileSystem(Container.Open(path));
         }
 
-        /// <summary>cpin: copies an external file into the current directory.</summary>
-        public void CopyIn(string externalPath, string name)
+        // ================================================================ files
+
+        /// <summary>cpin: copies an external file into the container.</summary>
+        public void CopyIn(string externalPath, string path)
         {
+            int directory = Locate(path, out string name);
             ValidateName(name);
             if (!File.Exists(externalPath))
             {
                 throw new FsException("External file '" + externalPath + "' does not exist.");
             }
-            if (directories.Find(currentDirectory, name, out _))
+            if (directories.Find(directory, name, out _))
             {
                 throw new FsException("'" + name + "' already exists.");
             }
@@ -64,15 +92,15 @@ namespace FileSystem
             using (FileStream source = new FileStream(externalPath, FileMode.Open, FileAccess.Read, FileShare.Read))
             {
                 int first = files.Write(source, out long size);
-                directories.Add(currentDirectory, EntryType.File, name, size, first);
+                directories.Add(directory, EntryType.File, name, size, first);
             }
             container.Flush();
         }
 
-        /// <summary>cpout: copies a file from the current directory to the external file system.</summary>
-        public void CopyOut(string name, string externalPath)
+        /// <summary>cpout: copies a file from the container to the external file system.</summary>
+        public void CopyOut(string path, string externalPath)
         {
-            DirEntry entry = FindFile(name);
+            DirEntry entry = FindEntry(path, EntryType.File);
             bool completed = false;
             try
             {
@@ -91,24 +119,90 @@ namespace FileSystem
             }
         }
 
-        /// <summary>rm: deletes a file from the current directory.</summary>
-        public void RemoveFile(string name)
+        /// <summary>rm: deletes a file.</summary>
+        public void RemoveFile(string path)
         {
-            DirEntry entry = FindFile(name);
+            DirEntry entry = FindEntry(path, EntryType.File);
             // Unlink first, then free the blocks.
             directories.Remove(entry);
             files.Delete(entry.Start);
             container.Flush();
         }
 
-        /// <summary>ls: visits the entries of the current directory one by one.</summary>
-        public void List(Action<DirEntry> visit)
+        /// <summary>ls: visits the entries of a directory (current by default) one by one.</summary>
+        public void List(string path, Action<DirEntry> visit)
         {
-            DirectoryStore.DirectoryCursor cursor = directories.OpenCursor(currentDirectory);
+            int directory = path == null ? CurrentDirectory : ResolveDirectory(path);
+            DirectoryStore.DirectoryCursor cursor = directories.OpenCursor(directory);
             while (cursor.MoveNext())
             {
                 visit(cursor.Current);
             }
+        }
+
+        // ========================================================== directories
+
+        /// <summary>md: creates a directory.</summary>
+        public void MakeDirectory(string path)
+        {
+            int parent = Locate(path, out string name);
+            ValidateName(name);
+            if (directories.Find(parent, name, out _))
+            {
+                throw new FsException("'" + name + "' already exists.");
+            }
+            int block = directories.Create(parent);
+            directories.Add(parent, EntryType.Directory, name, 0, block);
+            container.Flush();
+        }
+
+        /// <summary>cd: changes the current directory ("..", "\", "name" or a path like "a\b").</summary>
+        public void ChangeDirectory(string path)
+        {
+            DynamicArray<int> blocks = CopyOf(pathBlocks);
+            DynamicArray<string> names = CopyOf(pathNames);
+            Walk(path, blocks, names);
+            pathBlocks = blocks;
+            pathNames = names;
+        }
+
+        /// <summary>rd: deletes a directory together with everything inside it.</summary>
+        public void RemoveDirectory(string path)
+        {
+            DirEntry entry = FindEntry(path, EntryType.Directory);
+            for (int i = 0; i < pathBlocks.Count; i++)
+            {
+                if (pathBlocks[i] == entry.Start)
+                {
+                    throw new FsException("Cannot remove the current directory or one of its parents.");
+                }
+            }
+
+            // Unlink from the parent first: from this moment the subtree is unreachable.
+            directories.Remove(entry);
+
+            // Then free the subtree with an explicit stack (no recursion, one block in memory per level).
+            DynamicArray<int> pending = new DynamicArray<int>();
+            pending.Push(entry.Start);
+            while (pending.Count > 0)
+            {
+                int directory = pending.Pop();
+                DirectoryStore.DirectoryCursor cursor = directories.OpenCursor(directory);
+                while (cursor.MoveNext())
+                {
+                    DirEntry child = cursor.Current;
+                    if (child.Type == EntryType.File)
+                    {
+                        files.Delete(child.Start);
+                    }
+                    else if (child.Type == EntryType.Directory)
+                    {
+                        pending.Push(child.Start);
+                    }
+                }
+                directories.FreeBlocks(directory);
+            }
+            container.Flush();
         }
 
         public void Dispose()
@@ -116,13 +210,99 @@ namespace FileSystem
             container.Dispose();
         }
 
-        private DirEntry FindFile(string name)
+        // ============================================================== helpers
+
+        /// <summary>
+        /// Applies a path to the given root-to-directory stacks. A leading "\" starts from the root.
+        /// </summary>
+        private void Walk(string path, DynamicArray<int> blocks, DynamicArray<string> names)
         {
-            if (!directories.Find(currentDirectory, name, out DirEntry entry) || entry.Type != EntryType.File)
+            if (path.Length > 0 && Text.IsPathSeparator(path[0]))
             {
-                throw new FsException("File '" + name + "' not found.");
+                while (blocks.Count > 1)
+                {
+                    blocks.Pop();
+                    names.Pop();
+                }
+            }
+
+            DynamicArray<string> parts = Text.SplitPath(path);
+            for (int i = 0; i < parts.Count; i++)
+            {
+                string part = parts[i];
+                if (Text.AreEqual(part, "."))
+                {
+                    continue;
+                }
+                if (Text.AreEqual(part, ".."))
+                {
+                    // The parent is read from the metadata of the directory itself.
+                    int parent = directories.GetParent(blocks.Peek());
+                    if (parent == Container.Null)
+                    {
+                        throw new FsException("Already at the root directory.");
+                    }
+                    blocks.Pop();
+                    names.Pop();
+                    continue;
+                }
+                if (!directories.Find(blocks.Peek(), part, out DirEntry entry) || entry.Type != EntryType.Directory)
+                {
+                    throw new FsException("Directory '" + part + "' not found.");
+                }
+                blocks.Push(entry.Start);
+                names.Push(entry.Name);
+            }
+        }
+
+        private int ResolveDirectory(string path)
+        {
+            DynamicArray<int> blocks = CopyOf(pathBlocks);
+            DynamicArray<string> names = CopyOf(pathNames);
+            Walk(path, blocks, names);
+            return blocks.Peek();
+        }
+
+        /// <summary>Splits "a\b\name" into the directory "a\b" (resolved) and the last name.</summary>
+        private int Locate(string path, out string name)
+        {
+            int end = path.Length;
+            while (end > 0 && Text.IsPathSeparator(path[end - 1]))
+            {
+                end--;
+            }
+            int start = end;
+            while (start > 0 && !Text.IsPathSeparator(path[start - 1]))
+            {
+                start--;
+            }
+            name = Text.Substring(path, start, end - start);
+            if (start == 0)
+            {
+                return CurrentDirectory;
+            }
+            return ResolveDirectory(Text.Substring(path, 0, start));
+        }
+
+        private DirEntry FindEntry(string path, EntryType type)
+        {
+            int directory = Locate(path, out string name);
+            if (!directories.Find(directory, name, out DirEntry entry) || entry.Type != type)
+            {
+                string kind = type == EntryType.File ? "File" : "Directory";
+                throw new FsException(kind + " '" + path + "' not found.");
             }
             return entry;
+        }
+
+        private static DynamicArray<T> CopyOf<T>(DynamicArray<T> source)
+        {
+            DynamicArray<T> copy = new DynamicArray<T>(source.Count);
+            for (int i = 0; i < source.Count; i++)
+            {
+                copy.Add(source[i]);
+            }
+            return copy;
         }
 
         private static void ValidateName(string name)

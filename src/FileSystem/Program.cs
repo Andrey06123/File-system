@@ -79,7 +79,7 @@ namespace FileSystem
             Console.WriteLine("Type 'help' for the list of commands, 'exit' to quit.");
             while (true)
             {
-                Console.Write("> ");
+                Console.Write(fs.CurrentPath + "> ");
                 string line = Console.ReadLine();
                 if (line == null)
                 {
@@ -134,8 +134,31 @@ namespace FileSystem
                         return true;
 
                     case "ls":
-                        RequireArgs(tokens, 0, "ls");
-                        PrintListing(fs);
+                        if (tokens.Count > 2)
+                        {
+                            throw new FsException("Usage: ls [directory]");
+                        }
+                        PrintListing(fs, tokens.Count == 2 ? tokens[1] : null);
+                        return true;
+
+                    case "md":
+                        RequireArgs(tokens, 1, "md <name>");
+                        fs.MakeDirectory(tokens[1]);
+                        return true;
+
+                    case "cd":
+                        if (tokens.Count == 1)
+                        {
+                            Console.WriteLine(fs.CurrentPath);
+                            return true;
+                        }
+                        RequireArgs(tokens, 1, "cd <name> | cd .. | cd \\");
+                        fs.ChangeDirectory(tokens[1]);
+                        return true;
+
+                    case "rd":
+                        RequireArgs(tokens, 1, "rd <name>");
+                        fs.RemoveDirectory(tokens[1]);
                         return true;
 
                     case "help":
@@ -162,10 +185,10 @@ namespace FileSystem
             return false;
         }
 
-        private static void PrintListing(VirtualFileSystem fs)
+        private static void PrintListing(VirtualFileSystem fs, string path)
         {
             int count = 0;
-            fs.List(entry =>
+            fs.List(path, entry =>
             {
                 string size = entry.Type == EntryType.Directory ? "<DIR>" : entry.Size + "B";
                 Console.WriteLine("  " + Text.PadRight(entry.Name, 30) + " " + size);
@@ -201,8 +224,12 @@ namespace FileSystem
             Console.WriteLine("Commands:");
             Console.WriteLine("  cpin <external path> <name>   copy a file into the container");
             Console.WriteLine("  cpout <name> <external path>  copy a file out of the container");
-            Console.WriteLine("  ls                            list the current directory");
+            Console.WriteLine("  ls [directory]                list a directory (current by default)");
             Console.WriteLine("  rm <name>                     delete a file");
+            Console.WriteLine("  md <name>                     create a directory");
+            Console.WriteLine("  cd <name> | .. | \\            change the current directory");
+            Console.WriteLine("  rd <name>                     delete a directory and everything in it");
+            Console.WriteLine("Names may also be paths, e.g. FolderAAA\\bbb.txt or \\FolderAAA.");
             Console.WriteLine("  help                          show this help");
             Console.WriteLine("  exit                          leave the shell");
         }

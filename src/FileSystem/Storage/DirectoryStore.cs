@@ -138,6 +138,28 @@ namespace FileSystem.Storage
             container.WriteBlock(entry.Block, buffer);
         }
 
+        /// <summary>Returns the parent directory stored in the first block (-1 for the root).</summary>
+        public int GetParent(int directory)
+        {
+            byte[] buffer = new byte[blockSize];
+            container.ReadBlock(directory, buffer);
+            return Bytes.ReadInt32(buffer, BParent);
+        }
+
+        /// <summary>Releases all blocks of a directory (its entries must already be handled).</summary>
+        public void FreeBlocks(int directory)
+        {
+            byte[] buffer = new byte[blockSize];
+            int block = directory;
+            while (block != Container.Null)
+            {
+                container.ReadBlock(block, buffer);
+                int next = Bytes.ReadInt32(buffer, BNext);
+                container.Release(block);
+                block = next;
+            }
+        }
+
         public DirectoryCursor OpenCursor(int directory) => new DirectoryCursor(this, directory);
 
         // --------------------------------------------------------------- helpers

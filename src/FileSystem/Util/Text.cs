@@ -100,6 +100,27 @@ namespace FileSystem.Util
             return true;
         }
 
+        public static bool IsPathSeparator(char c) => c == '\\' || c == '/';
+
+        /// <summary>Splits a container path such as "\a\b\c.txt" into its components.</summary>
+        public static DynamicArray<string> SplitPath(string path)
+        {
+            DynamicArray<string> parts = new DynamicArray<string>();
+            int start = 0;
+            for (int i = 0; i <= path.Length; i++)
+            {
+                if (i == path.Length || IsPathSeparator(path[i]))
+                {
+                    if (i > start)
+                    {
+                        parts.Add(Substring(path, start, i - start));
+                    }
+                    start = i + 1;
+                }
+            }
+            return parts;
+        }
+
         /// <summary>
         /// Splits a command line into words separated by white space.
         /// Double quotes group words that contain spaces: cpin "C:\My files\a.txt" a.txt

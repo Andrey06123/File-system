@@ -24,8 +24,15 @@ fs <container>                        interactive shell
 |---|---|
 | `cpin <external path> <name>` | copy an external file into the container |
 | `cpout <name> <external path>` | copy a file from the container to the external file system |
-| `ls` | list files and their sizes |
+| `ls [directory]` | list files (with sizes) and directories |
 | `rm <name>` | delete a file |
+| `md <name>` | create a directory in the current directory |
+| `cd <name>` / `cd ..` / `cd \` | change the current directory |
+| `rd <name>` | delete a directory with everything inside it |
+
+Names may also be paths, e.g. `FolderAAA\bbb.txt`, `..\x.txt` or `\FolderAAA`.
+The current directory lives only in memory, so `cd` is useful in the
+interactive shell (`fs c.fs`), where the prompt shows the current path.
 
 Example:
 
@@ -54,6 +61,11 @@ group = [ descriptor block ][ K data blocks ]      K = blockSize / 32
   the data blocks of the file. Files of any size can be stored.
 * **Directories.** A directory is a chain of directory blocks with fixed
   128-byte entries (type, name up to 110 UTF-8 bytes, size, first block).
+  The first block stores the parent directory, which `cd ..` uses. A
+  subdirectory is an entry that points to the first block of another
+  directory, so the hierarchy is a tree of such chains.
+* **Removing directories.** `rd` first unlinks the entry from the parent, then
+  frees the subtree with an explicit stack (no recursion).
 
 All helper types (dynamic array, stack, text processing, UTF-8 encoding) are
 implemented by hand; no LINQ, `string.Split`, `IndexOf`, `Regex` or built-in
